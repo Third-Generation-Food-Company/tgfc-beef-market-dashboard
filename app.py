@@ -16,7 +16,10 @@ st.set_page_config(
 
 # ── Password Gate ──────────────────────────────────────────────────
 
-APP_PASSWORD = st.secrets.get("APP_PASSWORD", "") if hasattr(st, "secrets") else os.environ.get("APP_PASSWORD", "")
+try:
+    APP_PASSWORD = st.secrets["APP_PASSWORD"]
+except (KeyError, FileNotFoundError):
+    APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 
 if APP_PASSWORD:
     if "authenticated" not in st.session_state:
