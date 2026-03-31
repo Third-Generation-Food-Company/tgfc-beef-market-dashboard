@@ -48,7 +48,7 @@ def assign_signal(spread: float) -> str:
 
 # ── Target lean points for the arbitrage table ───────────────────────
 
-TARGET_CLS = [30, 42, 50, 65, 72, 81, 90]
+TARGET_CLS = [30, 42, 50, 65, 72, 81, 90, 95]
 
 
 def compute_trim_arbitrage(price_90: float, price_50: float,

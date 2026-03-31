@@ -895,7 +895,30 @@ def normalize_trim_prices(data: dict) -> dict:
                 continue
 
     data["trim_prices"] = prices
-    return prices
+    return data
+
+
+def fetch_all_market_data() -> dict:
+    """Fetch all market data into a single dict. Used by the Streamlit dashboard."""
+    data = {}
+    fetchers = {
+        "trimmings": fetch_trimmings,
+        "boxed_beef": fetch_boxed_beef,
+        "cash_cattle": fetch_cash_cattle,
+        "live_cattle": fetch_live_cattle,
+        "feeder_cattle": fetch_feeder_cattle,
+        "corn": fetch_corn,
+        "ground_beef": fetch_ground_beef,
+        "slaughter": fetch_slaughter,
+        "diesel": fetch_diesel,
+        "import_trimmings": fetch_import_trimmings,
+    }
+    for key, fn in fetchers.items():
+        try:
+            data[key] = fn()
+        except Exception:
+            data[key] = None
+    return data
 
 
 def _safe_float(val):

@@ -210,7 +210,7 @@ def build_pdf(output_path: str):
     # Logo
     logo_path = os.path.join(os.path.dirname(__file__), "tgfc_logo.png")
     if os.path.exists(logo_path):
-        logo = Image(logo_path, width=0.8 * inch, height=0.8 * inch)
+        logo = Image(logo_path, width=1.2 * inch, height=0.7 * inch)
         logo.hAlign = "CENTER"
         story.append(logo)
         story.append(Spacer(1, 4))

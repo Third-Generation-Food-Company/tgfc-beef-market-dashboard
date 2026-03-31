@@ -203,7 +203,7 @@ def build_pdf(output_path: str):
     # Logo
     logo_path = os.path.join(os.path.dirname(__file__), "tgfc_logo.png")
     if os.path.exists(logo_path):
-        logo = Image(logo_path, width=0.75 * inch, height=0.75 * inch)
+        logo = Image(logo_path, width=1.2 * inch, height=0.7 * inch)
         logo.hAlign = "CENTER"
         story.append(logo)
         story.append(Spacer(1, 3))
@@ -531,9 +531,9 @@ def build_pdf(output_path: str):
     lcf_rows, lcf_notes = _build_lcf(data)
     if lcf_rows:
         story.append(_make_table(
-            ["Target", "Lean Source", "Fat Source", "Lean %", "Fat %", "Blend Cost ($/lb)"],
+            ["Target", "Optimal $/lb", "Optimal Blend", "Diversified $/lb", "Diversified Blend"],
             lcf_rows,
-            col_widths=[0.7 * inch, 1.4 * inch, 1.4 * inch, 0.7 * inch, 0.7 * inch, 1.2 * inch],
+            col_widths=[0.6 * inch, 0.9 * inch, 2.0 * inch, 0.9 * inch, 2.0 * inch],
         ))
         story.append(Spacer(1, 3))
         for note in lcf_notes:
@@ -759,13 +759,8 @@ def _grind_commentary(gb, trims):
     return " ".join(parts) if parts else "Limited ground beef data for margin analysis."
 
 
-def _build_lcf(data):
-    """Build least-cost formulation table for target lean points.
-
-    For each target (73, 75, 80, 81, 85, 90), find the cheapest two-component
-    blend from available domestic, import, and textured beef sources.
-    """
-    # Gather all available components with lean% and price
+def _gather_lcf_components(data):
+    """Gather all available blend components from market data."""
     components = []
 
     # Domestic fresh trimmings
@@ -775,13 +770,14 @@ def _build_lcf(data):
             if item["fresh_frozen"] == "Fresh" and item.get("price_lb"):
                 lean = int(item["lean_pct"].replace("%", ""))
                 components.append({
-                    "name": f"Dom {item['lean_pct']}",
+                    "name": "Dom %s" % item["lean_pct"],
                     "lean": lean,
                     "price": item["price_lb"],
                     "source": "domestic",
+                    "max_pct": 100,  # no cap by default
                 })
 
-    # Import trimmings (Aust/NZ EC 0-15d for immediacy)
+    # Import trimmings (Aust/NZ EC 0-15d)
     imports = data.get("import_trimmings")
     if imports and imports.get("items"):
         seen = set()
@@ -792,10 +788,27 @@ def _build_lcf(data):
                 if pct and pct not in seen:
                     seen.add(pct)
                     components.append({
-                        "name": f"Imp {pct}%",
+                        "name": "Imp %s%%" % pct,
                         "lean": int(pct),
                         "price": item["price_lb"],
                         "source": "import",
+                        "max_pct": 100,
+                    })
+
+    # South America imports
+    if imports and imports.get("items"):
+        sa_seen = set()
+        for item in imports["items"]:
+            if "America" in item.get("region", "") and item.get("delivery") == "0-15d":
+                pct = item.get("pct", "")
+                if pct and pct not in sa_seen:
+                    sa_seen.add(pct)
+                    components.append({
+                        "name": "SA %s%%" % pct,
+                        "lean": int(pct),
+                        "price": item["price_lb"],
+                        "source": "import_sa",
+                        "max_pct": 100,
                     })
 
     # Textured beef from CSV
@@ -817,71 +830,130 @@ def _build_lcf(data):
                             pass
                         if price and lean:
                             components.append({
-                                "name": row.get("product", "TB").strip()[:18],
+                                "name": row.get("product", "TB").strip()[:16],
                                 "lean": lean,
                                 "price": price,
                                 "source": "textured",
+                                "max_pct": 40,
                             })
             except Exception:
                 pass
 
+    components.sort(key=lambda c: c["lean"])
+    return components
+
+
+def _solve_lcf(components, target_cl, max_usage=None):
+    """Solve N-component least-cost blend for a target lean point using LP.
+
+    Args:
+        components: List of component dicts with 'lean', 'price', 'name', 'max_pct'.
+        target_cl: Target lean percentage (e.g., 73).
+        max_usage: Optional global max % per component (forces multi-component blends).
+                   If None, uses each component's own max_pct.
+
+    Returns:
+        Dict with blend details, or None if infeasible.
+    """
+    from scipy.optimize import linprog
+
+    n = len(components)
+    if n < 2:
+        return None
+
+    # Objective: minimize cost = sum(price_i * x_i)
+    c = [comp["price"] for comp in components]
+
+    # Equality constraints: sum(x_i) = 1 and sum(lean_i * x_i) = target
+    A_eq = [
+        [1.0] * n,                                    # weights sum to 1
+        [comp["lean"] for comp in components],         # lean constraint
+    ]
+    b_eq = [1.0, float(target_cl)]
+
+    # Bounds: 0 <= x_i <= max_pct/100
+    bounds = []
+    for comp in components:
+        cap = max_usage if max_usage is not None else comp.get("max_pct", 100)
+        bounds.append((0, cap / 100.0))
+
+    result = linprog(c, A_eq=A_eq, b_eq=b_eq, bounds=bounds, method="highs")
+
+    if not result.success:
+        return None
+
+    # Build blend breakdown (only components with > 0.5% usage)
+    blend = []
+    for i, x in enumerate(result.x):
+        if x > 0.005:
+            blend.append({
+                "name": components[i]["name"],
+                "lean": components[i]["lean"],
+                "price": components[i]["price"],
+                "pct": round(x * 100, 1),
+            })
+
+    blend.sort(key=lambda b: -b["pct"])
+
+    return {
+        "target": target_cl,
+        "cost": round(result.fun, 4),
+        "blend": blend,
+        "n_components": len(blend),
+    }
+
+
+def _build_lcf(data):
+    """Build least-cost formulation tables for target lean points.
+
+    Runs two scenarios:
+    1. Unconstrained — pure cost optimization (may use only 2 components)
+    2. Constrained — max 40% per component (forces diversified blends)
+    """
+    components = _gather_lcf_components(data)
+
     if len(components) < 2:
         return [], []
-
-    # Sort by lean% for clarity
-    components.sort(key=lambda c: c["lean"])
 
     targets = [73, 75, 80, 81, 85, 90]
     rows = []
     notes = []
 
+    # Run unconstrained (optimal) and constrained (diversified) side by side
     for target in targets:
-        best = None
-        # Try every pair: one lean source (above target), one fat source (below target)
-        for lean_comp in components:
-            if lean_comp["lean"] <= target:
-                continue
-            for fat_comp in components:
-                if fat_comp["lean"] >= target:
-                    continue
-                if lean_comp["lean"] == fat_comp["lean"]:
-                    continue
+        # Unconstrained solve
+        opt = _solve_lcf(components, target)
+        # Constrained solve — max 40% per component to force multi-ingredient blends
+        div = _solve_lcf(components, target, max_usage=40)
 
-                # Blend ratios
-                lean_ratio = (target - fat_comp["lean"]) / (lean_comp["lean"] - fat_comp["lean"])
-                fat_ratio = 1 - lean_ratio
+        if opt:
+            blend_str = " + ".join(
+                "%s %.0f%%" % (b["name"], b["pct"]) for b in opt["blend"]
+            )
+            div_cost = _p(div["cost"]) if div else "N/A"
+            div_blend = ""
+            if div and div["n_components"] != opt["n_components"]:
+                div_blend = " + ".join(
+                    "%s %.0f%%" % (b["name"], b["pct"]) for b in div["blend"]
+                )
 
-                if lean_ratio < 0 or lean_ratio > 1:
-                    continue
-
-                blend_cost = round(lean_ratio * lean_comp["price"] + fat_ratio * fat_comp["price"], 2)
-
-                if best is None or blend_cost < best["cost"]:
-                    best = {
-                        "target": target,
-                        "lean_name": lean_comp["name"],
-                        "fat_name": fat_comp["name"],
-                        "lean_pct": round(lean_ratio * 100, 0),
-                        "fat_pct": round(fat_ratio * 100, 0),
-                        "cost": blend_cost,
-                    }
-
-        if best:
             rows.append([
-                f"{best['target']}%",
-                best["lean_name"],
-                best["fat_name"],
-                f"{best['lean_pct']:.0f}%",
-                f"{best['fat_pct']:.0f}%",
-                f"${_p(best['cost'])}",
+                "%d%%" % target,
+                "$%s" % _p(opt["cost"]),
+                blend_str,
+                "$%s" % div_cost if div else "N/A",
+                div_blend if div_blend else blend_str,
             ])
 
-    notes.append("LCF uses two-component blend optimization across all available domestic, import, and textured beef sources.")
-    notes.append("Prices are FOB/delivered equivalent — adjust for freight, yield loss, and processing costs as applicable.")
+    notes.append(
+        "Optimal: unconstrained LP across all sources. "
+        "Diversified: max 40% per component to force multi-ingredient blends."
+    )
+    notes.append("Adjust max-usage caps in textured_beef.csv (default LFTB cap: 40%).")
+    notes.append("Prices FOB/delivered — adjust for freight, yield loss, and processing costs.")
 
-    # Show available components
-    comp_str = ", ".join(f"{c['name']} ${_p(c['price'])}" for c in components)
-    notes.append(f"Components: {comp_str}")
+    comp_str = ", ".join("%s $%s" % (c["name"], _p(c["price"])) for c in components)
+    notes.append("Components: %s" % comp_str)
 
     return rows, notes
 
