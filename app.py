@@ -540,7 +540,7 @@ with res_left:
         actual_cl_check = sum(b["CL"] * b["Blend %"] / 100.0 for b in usda_blend)
         st.caption("Weighted lean: %.2f%% | Components: %d" % (actual_cl_check, len(usda_blend)))
     else:
-        n_usda = len([p for p in usda_prices.values() if p > 0])
+        n_usda = len([p for p in usda_prices.values() if (p.get("price") or 0) > 0])
         if n_usda < 2:
             st.info("Need at least 2 USDA prices to solve.")
         else:
@@ -557,7 +557,7 @@ with res_right:
         actual_cl_check = sum(b["CL"] * b["Blend %"] / 100.0 for b in actual_blend)
         st.caption("Weighted lean: %.2f%% | Components: %d" % (actual_cl_check, len(actual_blend)))
     else:
-        n_act = len([p for p in actual_prices.values() if p > 0])
+        n_act = len([p for p in actual_prices.values() if (p.get("price") or 0) > 0])
         if n_act == 0:
             st.info("Enter your actual purchase prices above to compare.")
         elif n_act < 2:
