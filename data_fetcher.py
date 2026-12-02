@@ -705,39 +705,96 @@ def fetch_ground_beef():
     return result if result["items"] else None
 
 
+def _parse_usda_date(val):
+    """USDA rows carry report_date like "12/01/2026"; return a datetime or None."""
+    from datetime import datetime
+    for fmt in ("%m/%d/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(str(val).strip()[:10], fmt)
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def _trim_item(row, lean_pct, desc, price):
+    low = _safe_float(row.get("price_range_low"))
+    high = _safe_float(row.get("price_range_high"))
+    trades = _safe_float(row.get("number_trades"))
+    return {
+        "name": desc.strip(),
+        "lean_pct": lean_pct,
+        "fresh_frozen": "Fresh" if "fresh" in desc.lower() else "Frozen",
+        "price_cwt": price,
+        "price_lb": round(price / 100, 2) if price else None,
+        "range_low": round(low / 100, 2) if low else None,
+        "range_high": round(high / 100, 2) if high else None,
+        "trades": int(trades) if trades else None,
+    }
+
+
+def _match_lean(desc):
+    for lean_pct in FEATURED_TRIMMINGS:
+        if lean_pct in desc:
+            return lean_pct
+    return None
+
+
 def fetch_trimmings():
-    """Fetch boneless trimmings by lean point from report 2451 (LM_XB401)."""
+    """Fetch boneless trimmings by lean point from report 2451 (LM_XB401).
+
+    USDA often has no trades for some lean points on a given day (and
+    today's report isn't out until the afternoon). So each lean point uses
+    its most recent day with a price over the last ~10 days, instead of
+    only the single latest report, which left 90s/50s blank.
+    """
+    report_date, _ = get_report_date()
+    data = _fetch_usda_report_range(
+        SLUGS["trimmings_daily"], report_date - timedelta(days=10), report_date
+    )
+
+    best = {}  # (fresh_frozen, lean_pct) -> (date, item)
+    if data:
+        for section in data:
+            if not isinstance(section, dict):
+                continue
+            if "national" not in section.get("reportSection", "").lower():
+                continue
+            for row in section.get("results", []):
+                desc = row.get("item_desc", "") or ""
+                lean_pct = _match_lean(desc)
+                price = _safe_float(row.get("price_range_avg"))
+                if not lean_pct or not price:
+                    continue
+                rdate = _parse_usda_date(row.get("report_date"))
+                item = _trim_item(row, lean_pct, desc, price)
+                key = (item["fresh_frozen"], lean_pct)
+                if key not in best or (rdate and (best[key][0] is None or rdate > best[key][0])):
+                    item["date"] = rdate.strftime("%Y-%m-%d") if rdate else None
+                    best[key] = (rdate, item)
+
+    if best:
+        dates = [d for d, _ in best.values() if d]
+        return {
+            "date": max(dates).strftime("%Y-%m-%d") if dates else None,
+            "items": [item for _, item in best.values()],
+        }
+
+    # Fallback: the original single-day lookup.
     data, date = _fetch_usda_report(SLUGS["trimmings_daily"])
     if not data:
         return None
-
     result = {"date": date.strftime("%Y-%m-%d") if date else None, "items": []}
     for section in data:
         if not isinstance(section, dict):
             continue
-        name = section.get("reportSection", "")
-        if "National" not in name:
+        if "national" not in section.get("reportSection", "").lower():
             continue
         for row in section.get("results", []):
-            desc = row.get("item_desc", "")
-            price = _safe_float(row.get("price_range_avg"))
-            low = _safe_float(row.get("price_range_low"))
-            high = _safe_float(row.get("price_range_high"))
-            trades = _safe_float(row.get("number_trades"))
-            for lean_pct in FEATURED_TRIMMINGS:
-                if lean_pct in desc:
-                    fresh_frozen = "Fresh" if "Fresh" in desc else "Frozen"
-                    result["items"].append({
-                        "name": desc.strip(),
-                        "lean_pct": lean_pct,
-                        "fresh_frozen": fresh_frozen,
-                        "price_cwt": price,
-                        "price_lb": round(price / 100, 2) if price else None,
-                        "range_low": round(low / 100, 2) if low else None,
-                        "range_high": round(high / 100, 2) if high else None,
-                        "trades": int(trades) if trades else None,
-                    })
-                    break
+            desc = row.get("item_desc", "") or ""
+            lean_pct = _match_lean(desc)
+            if lean_pct:
+                price = _safe_float(row.get("price_range_avg"))
+                result["items"].append(_trim_item(row, lean_pct, desc, price))
     return result if result["items"] else None
 
 

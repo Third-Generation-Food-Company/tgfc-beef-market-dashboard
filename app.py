@@ -125,6 +125,12 @@ def load_market_data():
 
 
 data = load_market_data()
+if not data.get("trim_prices"):
+    # Don't hold an empty USDA result for an hour; try again on the next load.
+    load_market_data.clear()
+    st.warning("USDA trimmings prices didn't load this time. Refresh the page in a minute to try again.")
+_t = data.get("trimmings") or {}
+print("Trimmings: %s, fresh prices %s" % (_t.get("date"), data.get("trim_prices")), flush=True)
 trim_data = build_trim_arbitrage_section(data)
 
 # ── Trim Arbitrage Section — Domestic vs Import ─────────────────────
