@@ -29,6 +29,8 @@ from data_fetcher import (
     fetch_trimmings,
     normalize_trim_prices,
     run_with_deadline,
+    SOURCE_DEADLINE,
+    SOURCE_DEADLINES,
 )
 from report_generator import generate_report
 
@@ -61,7 +63,7 @@ def main():
         try:
             sys.stdout.write(f"  {label}... ")
             sys.stdout.flush()
-            result = run_with_deadline(fetcher)
+            result = run_with_deadline(fetcher, SOURCE_DEADLINES.get(key, SOURCE_DEADLINE))
             data[key] = result
             status = "OK" if result else "No data"
             print(status)

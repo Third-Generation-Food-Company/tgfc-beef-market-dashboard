@@ -14,6 +14,8 @@ from config import (
 
 TIMEOUT = 15          # seconds per single network request
 SOURCE_DEADLINE = 20  # max seconds to wait on one data source before giving up
+# Trimmings may need a second, longer USDA lookup for older quotes.
+SOURCE_DEADLINES = {"trimmings": 45}
 
 
 def run_with_deadline(fn, seconds: int = SOURCE_DEADLINE):
@@ -744,17 +746,15 @@ def fetch_trimmings():
 
     USDA often has no trades for some lean points on a given day (and
     today's report isn't out until the afternoon). So each lean point uses
-    its most recent day with a price over the last ~10 days, instead of
-    only the single latest report, which left 90s/50s blank.
+    its last USDA quote, looking back up to 90 days, instead of only the
+    single latest report, which left 90s/50s blank. Each item carries the
+    date of its quote.
     """
     report_date, _ = get_report_date()
-    data = _fetch_usda_report_range(
-        SLUGS["trimmings_daily"], report_date - timedelta(days=10), report_date
-    )
-
     best = {}  # (fresh_frozen, lean_pct) -> (date, item)
-    if data:
-        for section in data:
+
+    def collect(data):
+        for section in data or []:
             if not isinstance(section, dict):
                 continue
             if "national" not in section.get("reportSection", "").lower():
@@ -771,6 +771,18 @@ def fetch_trimmings():
                 if key not in best or (rdate and (best[key][0] is None or rdate > best[key][0])):
                     item["date"] = rdate.strftime("%Y-%m-%d") if rdate else None
                     best[key] = (rdate, item)
+
+    # Recent days first (small, fast request).
+    collect(_fetch_usda_report_range(
+        SLUGS["trimmings_daily"], report_date - timedelta(days=10), report_date
+    ))
+    # Any fresh lean point still without a quote: look back up to 90 days
+    # for its last quote. Capped so a slow request can't lose what we have.
+    if any(("Fresh", lp) not in best for lp in FEATURED_TRIMMINGS):
+        older = run_with_deadline(lambda: _fetch_usda_report_range(
+            SLUGS["trimmings_daily"], report_date - timedelta(days=90), report_date
+        ), seconds=20)
+        collect(older)
 
     if best:
         dates = [d for d, _ in best.values() if d]
@@ -991,7 +1003,7 @@ def fetch_all_market_data() -> dict:
     }
     for key, fn in fetchers.items():
         try:
-            data[key] = run_with_deadline(fn)
+            data[key] = run_with_deadline(fn, SOURCE_DEADLINES.get(key, SOURCE_DEADLINE))
         except Exception:
             data[key] = None
     return data

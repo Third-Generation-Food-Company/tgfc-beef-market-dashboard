@@ -170,7 +170,7 @@ if trim_data or import_data:
             df_dom["trim"] = df_dom["trim"].astype(str) + "CL"
             df_dom.columns = ["Trim", "Formula", "Market", "Spread", "Signal"]
             st.dataframe(
-                df_dom.style.applymap(
+                df_dom.style.map(
                     lambda v: "color: #e53e3e; font-weight: bold" if v == "FAT RICH"
                     else ("color: #48bb78; font-weight: bold" if v == "FAT CHEAP" else ""),
                     subset=["Signal"],
@@ -184,6 +184,15 @@ if trim_data or import_data:
             if dom_missing:
                 missing_str = ", ".join(str(t) for t in dom_missing)
                 st.caption("No domestic trades reported: %sCL" % missing_str.replace("CL", ""))
+            _tr = data.get("trimmings") or {}
+            _older = [
+                "%sCL %s/%s" % (i["lean_pct"].rstrip("%"), i["date"][5:7], i["date"][8:10])
+                for i in _tr.get("items", [])
+                if i.get("fresh_frozen") == "Fresh" and i.get("date") and _tr.get("date")
+                and i["date"] != _tr["date"]
+            ]
+            if _older:
+                st.caption("Last quote used (no trade in the latest report): %s" % ", ".join(sorted(_older)))
         else:
             st.info("Need domestic 90CL and 50CL.")
 
@@ -216,7 +225,7 @@ if trim_data or import_data:
             df_imp["trim"] = df_imp["trim"].astype(str) + "CL"
             df_imp.columns = ["Trim", "Formula", "Market", "Spread", "Signal"]
             st.dataframe(
-                df_imp.style.applymap(
+                df_imp.style.map(
                     lambda v: "color: #e53e3e; font-weight: bold" if v == "FAT RICH"
                     else ("color: #48bb78; font-weight: bold" if v == "FAT CHEAP" else ""),
                     subset=["Signal"],
@@ -278,12 +287,18 @@ st.markdown(
 dom_prices = {}
 imp_prices = {}
 
+dom_dates = {}  # CL -> "MM/DD" for quotes older than the latest report
+
 trims_data = data.get("trimmings")
 if trims_data and trims_data.get("items"):
+    latest = trims_data.get("date")
     for item in trims_data["items"]:
         if item.get("fresh_frozen") == "Fresh" and item.get("price_lb"):
             cl = int(item["lean_pct"].replace("%", ""))
             dom_prices[cl] = item["price_lb"]
+            qd = item.get("date")
+            if qd and latest and qd != latest:
+                dom_dates[cl] = "%s/%s" % (qd[5:7], qd[8:10])
 
 imports = data.get("import_trimmings")
 if imports and imports.get("items"):
@@ -346,6 +361,8 @@ for row_start in range(0, len(ALL_CLS), 3):
         # Domestic
         dom_default = dom_prices.get(cl, 0.0)
         dom_tag = " *" if cl in dom_prices else ""
+        if cl in dom_dates:
+            dom_tag += " (%s)" % dom_dates[cl]
         d_key = "usda_dom_%d" % cl
         usda_dom = usda_sub[j * 2].number_input(
             "%s Dom%s" % (SHORT[cl], dom_tag),
@@ -394,6 +411,11 @@ for row_start in range(0, len(ALL_CLS), 3):
             actual_prices["I%d" % cl] = {"name": "%s Imp" % SHORT[cl], "lean": cl, "price": act_imp}
 
 left_col.caption("* = pre-filled from USDA/import data. Dom = Domestic, Imp = Imported")
+if dom_dates:
+    left_col.caption(
+        "No USDA trades in the latest report (%s/%s) for some lean points; "
+        "using their last quote, dated in brackets." % (trims_data["date"][5:7], trims_data["date"][8:10])
+    )
 right_col.caption("Enter your actual domestic and import purchase prices")
 
 # ── LFTB (manual input, not USDA reported) ───────────────────────────
