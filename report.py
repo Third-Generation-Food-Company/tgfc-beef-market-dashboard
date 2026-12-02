@@ -28,6 +28,7 @@ from data_fetcher import (
     fetch_slaughter,
     fetch_trimmings,
     normalize_trim_prices,
+    run_with_deadline,
 )
 from report_generator import generate_report
 
@@ -60,7 +61,7 @@ def main():
         try:
             sys.stdout.write(f"  {label}... ")
             sys.stdout.flush()
-            result = fetcher()
+            result = run_with_deadline(fetcher)
             data[key] = result
             status = "OK" if result else "No data"
             print(status)
@@ -93,5 +94,20 @@ def main():
             print(f"Data saved to {json_path}")
 
 
+def _running_in_streamlit() -> bool:
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        return get_script_run_ctx() is not None
+    except Exception:
+        return False
+
+
 if __name__ == "__main__":
-    main()
+    if _running_in_streamlit():
+        # The hosted Streamlit app points at this file. Show the dashboard
+        # (app.py) on the page instead of printing the text report to the logs.
+        import runpy
+        runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"),
+                       run_name="__main__")
+    else:
+        main()

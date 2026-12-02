@@ -1,6 +1,7 @@
 """Fetch market data from USDA, CME (via yfinance), EIA."""
 
 import os
+import concurrent.futures
 import requests
 import yfinance as yf
 from datetime import timedelta
@@ -11,7 +12,25 @@ from config import (
     get_report_date, get_contract_tickers,
 )
 
-TIMEOUT = 15
+TIMEOUT = 15          # seconds per single network request
+SOURCE_DEADLINE = 20  # max seconds to wait on one data source before giving up
+
+
+def run_with_deadline(fn, seconds: int = SOURCE_DEADLINE):
+    """Run a fetcher, but stop waiting after `seconds` and return None.
+
+    A slow or stuck data source (USDA, Yahoo, EIA) then shows as "No data"
+    instead of freezing the whole report or dashboard.
+    """
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(fn)
+    try:
+        return future.result(timeout=seconds)
+    except concurrent.futures.TimeoutError:
+        return None
+    finally:
+        # Don't block on a stuck request; let its thread finish in the background.
+        pool.shutdown(wait=False)
 
 
 # ── USDA LMPRS Datamart ─────────────────────────────────────────────
@@ -763,7 +782,7 @@ def _fetch_futures_strip(root: str, months: list, label: str):
     for ticker_str in all_tickers:
         try:
             t = yf.Ticker(ticker_str)
-            hist = t.history(period="5d")
+            hist = t.history(period="5d", timeout=TIMEOUT)
             if hist.empty:
                 continue
             last_row = hist.iloc[-1]
@@ -801,7 +820,7 @@ def fetch_corn():
     """Corn specific contracts often 404 on yfinance; use continuous ticker."""
     try:
         t = yf.Ticker("ZC=F")
-        hist = t.history(period="5d")
+        hist = t.history(period="5d", timeout=TIMEOUT)
         if hist.empty:
             return None
         last = hist.iloc[-1]
@@ -824,7 +843,7 @@ def fetch_prior_week_futures():
     for ticker, key in [("LE=F", "LC"), ("GF=F", "FC"), ("ZC=F", "Corn")]:
         try:
             t = yf.Ticker(ticker)
-            hist = t.history(period="1mo")
+            hist = t.history(period="1mo", timeout=TIMEOUT)
             if hist.empty:
                 continue
             monday, friday = _get_prior_week_range()
@@ -915,7 +934,7 @@ def fetch_all_market_data() -> dict:
     }
     for key, fn in fetchers.items():
         try:
-            data[key] = fn()
+            data[key] = run_with_deadline(fn)
         except Exception:
             data[key] = None
     return data

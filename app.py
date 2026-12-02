@@ -118,8 +118,13 @@ else:
 
 # ── Fetch Data ──────────────────────────────────────────────────────
 
-data = fetch_all_market_data()
-data = normalize_trim_prices(data)
+@st.cache_data(ttl=3600, show_spinner="Loading market data...")
+def load_market_data():
+    """Fetch all market data, re-fetching at most once an hour."""
+    return normalize_trim_prices(fetch_all_market_data())
+
+
+data = load_market_data()
 trim_data = build_trim_arbitrage_section(data)
 
 # ── Trim Arbitrage Section — Domestic vs Import ─────────────────────
